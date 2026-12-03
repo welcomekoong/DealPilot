@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "source": "toss_blue_ocean",
+  "mode": "mock",
+  "status": "success",
+  "collected_at": "2026-12-02T09:00:00+09:00",
+  "source_updated_at": null,
+  "keywords": [
+    {"rank": 1, "keyword": "온수매트"},
+    {"rank": 2, "keyword": "가습기"},
+    {"rank": null, "keyword": "전기요"}
+  ]
+}
