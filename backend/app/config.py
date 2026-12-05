@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     google_drive_redirect_uri: str = "http://127.0.0.1:8000/api/v1/drive/oauth/callback"
     google_drive_accounts_file: str = "./data/gdrive_accounts.json"
 
+    # Naver Shopping Search Open API (internal price reference only; free 25,000/day)
+    naver_client_id: str = ""
+    naver_client_secret: str = ""
+
     @model_validator(mode="after")
     def validate_safety_gates(self) -> Settings:
         if self.provider_mode == "mock" and (self.live_publish or self.auto_publish):

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 from app.config import Settings, get_settings
 from app.db import create_db_engine, get_session
@@ -245,6 +245,14 @@ def test_drive_config_and_mock_sync_api(tmp_path: Path) -> None:
             assert sync_res.status_code == 200
             assert sync_res.json()["total_created"] >= 2
 
+            # Verify PDF extraction logs recorded date, folder, parsed/created counts
+            logs_res = await client.get("/api/v1/drive/logs")
+            assert logs_res.status_code == 200
+            log_items = logs_res.json()["items"]
+            assert len(log_items) >= 1
+            assert log_items[0]["parsed_count"] == 2
+            assert log_items[0]["date_folder"] is not None
+
             # Bulk verify all pending candidates with item IDs -> moves to Review
             bulk_res = await client.post(
                 "/api/v1/candidates/bulk-verify",
@@ -307,3 +315,103 @@ def test_drive_wildcard_expands_multiple_humong_sections() -> None:
     assert [m.section_name for m in matches] == ["browse-best", "cat-food"]
     assert matches[0].file_name == "16-56.pdf"
     assert matches[1].file_name == "16-57.pdf"
+
+
+def test_naver_shopping_unit_price_comparison_offline() -> None:
+    from app.providers.naver_shopping import NaverShoppingClient
+
+    # Unconfigured returns clean UNCONFIGURED with 0 requests
+    unconf = NaverShoppingClient(client_id="", client_secret="")
+    res_unconf = unconf.compare_candidate_price(
+        title="메디핏 잇몸치약 120g 4개", toss_price_krw=13650
+    )
+    assert res_unconf["status"] == "UNCONFIGURED"
+    assert res_unconf["toss_unit"]["per_item_krw"] == 3412
+
+    # MockTransport comparing 120g 4개 13,650원 vs Coupang 120g 1개 6,800원
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "title": "<b>메디핏</b> 잇몸치약 120g 1개",
+                        "lprice": "6800",
+                        "mallName": "쿠팡",
+                        "link": "https://example.com/1",
+                    }
+                ]
+            },
+        )
+
+    client = NaverShoppingClient(
+        client_id="nid", client_secret="nsec", transport=httpx.MockTransport(_handler)
+    )
+    res = client.compare_candidate_price(title="메디핏 잇몸치약 120g 4개", toss_price_krw=13650)
+    assert res["status"] == "OK"
+    assert res["basis"] == "100g"
+    assert res["diff_pct"] is not None and res["diff_pct"] < -40.0
+
+
+def test_candidate_recommendations_four_views(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.domain.models import Candidate, Source
+    from app.providers.trends import ManualTrendProvider
+    from app.services.recommendations import build_candidate_recommendations
+    from app.services.trends import ingest_trend_scan_item
+
+    db_path = tmp_path / "rec_test.db"
+    cfg = Settings(_env_file=None, app_env="test", database_url=f"sqlite:///{db_path.as_posix()}")
+    engine = create_db_engine(cfg)
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as s:
+        ensure_default_data(s)
+        now = datetime.now(UTC)
+        # Ingest a mock Toss trend with keyword "가습기" (#1)
+        trend_json = (
+            '{"schema_version":"1.0","source":"toss_blue_ocean","mode":"mock",'
+            f'"status":"success","collected_at":"{now.isoformat()}",'
+            '"source_updated_at":null,"keywords":[{"rank":1,"keyword":"가습기"}]}'
+        )
+        scan = ManualTrendProvider().parse(trend_json, label="rec.json", now_utc=now)
+        ingest_trend_scan_item(s, scan, now_utc=now, actor="test")
+
+        src = s.exec(select(Source).where(Source.code == "HUMONG")).first()
+        assert src is not None
+        sections = [
+            ("browse-hot", "초음파 가습기 4L 특가", 29900, 49900),
+            ("home-drops", "프리미엄 온수매트 싱글", 59000, 89000),
+            ("cat-food", "유기농 우유 1L 6팩", 14900, 19900),
+            ("cat-books", "일반 도서 세트", 18000, 20000),
+        ]
+        for idx, (sec, title, price, orig) in enumerate(sections):
+            s.add(
+                Candidate(
+                    source_id=src.id,
+                    source_key=f"rec-{idx}",
+                    source_ref=(
+                        f"section:{sec}|gdrive:hotdealmoa > humong > {sec}/2026-12-04/10-00.pdf"
+                    ),
+                    title=title,
+                    price_krw=price,
+                    original_price_krw=orig,
+                    taca_item_id=f"REC-{idx}",
+                    status="NEEDS_REVIEW",
+                    score=60.0 + idx,
+                    seen_at=now,
+                    expires_at=now + timedelta(hours=24),
+                )
+            )
+        s.commit()
+
+        rec = build_candidate_recommendations(s)
+        assert len(rec["top10"]) == 4
+        assert len(rec["daily5"]) == 4
+        assert rec["daily5"][0]["suggested_slot_kst"] == "09:00 KST"
+        assert len(rec["trend_matched"]) == 1
+        assert rec["trend_matched"][0]["title"] == "초음파 가습기 4L 특가"
+        # browse-hot, home-drops, cat-food are hot sections (cat-books is not)
+        assert len(rec["hot_sections"]) == 3
+    engine.dispose()

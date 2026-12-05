@@ -20,6 +20,13 @@
   - `ruff check .` → 통과 (`All checks passed!`)
   - `pytest -v` → 통과 (**27 passed in 12.52s**, `tests/test_gdrive_pdf.py` 4개 오프라인 계약 테스트 포함)
   - `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run build` → 모두 통과
+- **2026-12-04 추가 완료**:
+  - **PDF 추출 로그**: `GET /api/v1/drive/logs` + 후보 페이지 `PDF 추출 로그` 패널(수신 시각 KST, 폴더/섹션 경로, 날짜폴더/파일명, 추출 건수/신규 등록 건수, 오류 상태 표시).
+  - **실제 토스 쉐어링크 발급 연동**: `POST /api/v1/products/{id}/links`가 `PROVIDER_MODE=live && TOSS_LIVE_ENABLED=true` 시 DB 캐시 우선 확인 후 `TossAffiliateProvider.issue_link` 호출(`origin_type=TOSS_OFFICIAL`), 검토함 버튼 자동 전환.
+  - **네이버 쇼핑 공식 API 시세 비교**: `backend/app/providers/naver_shopping.py` + `POST /api/v1/candidates/{id}/price-check` + 후보 카드 `시세 비교(API)` 버튼(개당/100g당 단가 비교, 운영자 내부 참고용, `.env`에 `NAVER_CLIENT_ID`/`NAVER_CLIENT_SECRET` 설정 시 활성).
+  - **24h TTL 캐시 정리 & Threads OAuth 시작점**: `POST /api/v1/worker/purge-cache`, `POST /api/v1/connections/threads/oauth/start` 추가 (`LIVE_PUBLISH=false` 유지).
+  - **검증**: `ruff check .` 0오류, `pytest -v` **29 passed in 5.98s**, 프론트 `lint`/`typecheck`/`build` 0오류.
+
 - **미확인 / 다음 단계**:
   - 실제 Google Drive OAuth 로그인을 위해 Google Cloud Console에서 OAuth 2.0 클라이언트 ID(리디렉션 URI: `http://127.0.0.1:8000/api/v1/drive/oauth/callback`)를 발급받아 로컬 `.env`에 입력.
   - 실제 `hotdealmoa` PDF 1건을 동기화한 뒤, 텍스트/링크 구조가 범용 파서와 다르면 해당 레이아웃에 맞춰 파서 정규식 보정.

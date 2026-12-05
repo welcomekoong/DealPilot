@@ -46,8 +46,10 @@ from app.domain.models import (
     WorkerHeartbeat,
 )
 from app.providers.gdrive import DriveAccountStore, GoogleDriveClient, GoogleDriveError
+from app.providers.naver_shopping import NaverShoppingClient
 from app.providers.threads import (
     MockSocialProvider,
+    ThreadsApiError,
     ThreadsOAuthStateStore,
     ThreadsSocialProvider,
 )
@@ -68,7 +70,9 @@ from app.services.deals import (
     approve_post,
     cancel_post,
     create_post_draft,
+    issue_live_toss_affiliate_link,
     issue_mock_affiliate_link,
+    purge_expired_caches,
     reconcile_post,
     register_manual_admin_link,
     register_manual_candidate,
@@ -78,9 +82,11 @@ from app.services.deals import (
 )
 from app.services.pdf_deals import (
     get_drive_pdf_sources,
+    list_pdf_extract_logs,
     save_drive_pdf_sources,
     sync_drive_pdfs_to_candidates,
 )
+from app.services.recommendations import build_candidate_recommendations
 from app.services.seed import ensure_default_data, is_globally_paused, set_global_pause
 from app.services.trend_plan import build_trend_schedule_plan, is_observation_stale
 from app.services.trends import (
@@ -92,6 +98,7 @@ from app.worker import SingleDbWorker
 
 router = APIRouter(prefix="/api/v1")
 drive_oauth_state_store = ThreadsOAuthStateStore()
+threads_oauth_state_store = ThreadsOAuthStateStore()
 
 
 def _raise_rule_error(exc: DealRuleError) -> None:
@@ -627,6 +634,14 @@ def list_candidates(
     return {"items": [_serialize_candidate(c) for c in rows]}
 
 
+@router.get("/candidates/recommendations", tags=["candidates"])
+def get_candidate_recommendations(
+    _auth: AuthContext = Depends(require_admin),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+) -> dict[str, object]:
+    return build_candidate_recommendations(session)
+
+
 @router.post("/candidates/{candidate_id}/verify", tags=["candidates"])
 def verify_candidate_route(
     candidate_id: str,
@@ -755,16 +770,37 @@ def issue_product_link(
     product_id: str,
     body: LinkIssueRequest,
     auth_ctx: AuthContext = Depends(require_csrf),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
 ) -> dict[str, object]:
     try:
-        link = issue_mock_affiliate_link(
-            session,
-            product_id=product_id,
-            publisher_id=body.publisher_id,
-            subtag_key=body.subtag_key,
-            actor=auth_ctx.user.login,
-        )
+        if settings.provider_mode == "live" and settings.toss_live_enabled:
+            provider = TossAffiliateProvider(
+                access_key=settings.toss_access_key,
+                secret_key=settings.toss_secret_key,
+                publisher_id=settings.toss_publisher_id,
+                token_url=settings.toss_token_url,
+                api_base=settings.toss_api_base,
+                live_enabled=settings.toss_live_enabled,
+                local_rps=settings.toss_local_rps,
+                daily_link_limit=settings.toss_daily_link_limit,
+            )
+            link = issue_live_toss_affiliate_link(
+                session,
+                product_id=product_id,
+                provider=provider,
+                publisher_id=settings.toss_publisher_id or body.publisher_id,
+                subtag_key=body.subtag_key,
+                actor=auth_ctx.user.login,
+            )
+        else:
+            link = issue_mock_affiliate_link(
+                session,
+                product_id=product_id,
+                publisher_id=body.publisher_id,
+                subtag_key=body.subtag_key,
+                actor=auth_ctx.user.login,
+            )
     except DealRuleError as exc:
         _raise_rule_error(exc)
     return {
@@ -1309,3 +1345,65 @@ def sync_drive_pdfs_route(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": exc.code, "message": exc.message},
         ) from exc
+
+
+@router.get("/drive/logs", tags=["drive"])
+def get_drive_extract_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    _auth: AuthContext = Depends(require_admin),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+) -> dict[str, object]:
+    return {"items": list_pdf_extract_logs(session, limit=limit)}
+
+
+@router.post("/candidates/{candidate_id}/price-check", tags=["candidates"])
+def check_candidate_market_price(
+    candidate_id: str,
+    _auth: AuthContext = Depends(require_csrf),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+) -> dict[str, object]:
+    cand = session.get(Candidate, candidate_id)
+    if cand is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "후보 상품을 찾을 수 없습니다."},
+        )
+    client = NaverShoppingClient(
+        client_id=settings.naver_client_id,
+        client_secret=settings.naver_client_secret,
+    )
+    return client.compare_candidate_price(title=cand.title, toss_price_krw=cand.price_krw)
+
+
+@router.post("/worker/purge-cache", tags=["jobs"])
+def trigger_purge_cache(
+    _auth: AuthContext = Depends(require_csrf),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+) -> dict[str, int]:
+    return purge_expired_caches(session)
+
+
+@router.post("/connections/threads/oauth/start", tags=["connections"])
+def start_threads_oauth(
+    _auth: AuthContext = Depends(require_csrf),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, str]:
+    provider = ThreadsSocialProvider(
+        user_id=settings.threads_user_id,
+        access_token=settings.threads_access_token,
+        app_id=settings.threads_app_id,
+        app_secret=settings.threads_app_secret,
+        redirect_uri=settings.threads_redirect_uri,
+        api_base=settings.threads_api_base,
+        live_publish=settings.live_publish,
+    )
+    state = threads_oauth_state_store.issue_state()
+    try:
+        url = provider.build_authorize_url(state=state)
+    except ThreadsApiError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": exc.error_code, "message": exc.message},
+        ) from exc
+    return {"authorize_url": url}

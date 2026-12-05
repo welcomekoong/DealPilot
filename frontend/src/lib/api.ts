@@ -238,6 +238,57 @@ export interface DriveSyncResponse {
   }>;
 }
 
+export interface DriveExtractLogItem {
+  id: string;
+  synced_at: string;
+  status: string;
+  label: string;
+  path: string;
+  section: string | null;
+  date_folder: string | null;
+  file_name: string | null;
+  parsed_count: number;
+  created_count: number;
+  account: string;
+  mock: boolean;
+  error: string | null;
+}
+
+export interface CuratedCandidateItem extends CandidateItem {
+  section?: string | null;
+  section_weight?: number;
+  curated_score?: number;
+  reasons?: string[];
+  suggested_slot_kst?: string;
+  matched_trends?: Array<{ keyword: string; rank: number | null; movement: string }>;
+}
+
+export interface RecommendationsResponse {
+  top10: CuratedCandidateItem[];
+  daily5: CuratedCandidateItem[];
+  trend_matched: CuratedCandidateItem[];
+  hot_sections: CuratedCandidateItem[];
+  hot_section_summary: Array<{ section: string; count: number }>;
+  latest_trend_keywords: Array<{ keyword: string; rank: number | null; movement: string }>;
+}
+
+export interface PriceCheckResponse {
+  status: string;
+  detail?: string;
+  basis?: string;
+  toss_unit_krw?: number | null;
+  market_median_unit_krw?: number | null;
+  diff_pct?: number | null;
+  note?: string;
+  samples: Array<{
+    title: string;
+    mall: string;
+    lprice: number;
+    per_item_krw: number | null;
+    link: string;
+  }>;
+}
+
 export const api = {
   me: () => apiRequest<AuthMeResponse>("/api/v1/auth/me"),
   login: (login: string, password: string) =>
@@ -267,6 +318,8 @@ export const api = {
     apiRequest<{ items: CandidateItem[] }>(
       status ? `/api/v1/candidates?status=${encodeURIComponent(status)}` : "/api/v1/candidates",
     ),
+  candidateRecommendations: () =>
+    apiRequest<RecommendationsResponse>("/api/v1/candidates/recommendations"),
   createCandidate: (payload: {
     title: string;
     price_krw?: number | null;
@@ -397,6 +450,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ use_mock }),
     }),
+  driveLogs: (limit = 50) =>
+    apiRequest<{ items: DriveExtractLogItem[] }>(`/api/v1/drive/logs?limit=${limit}`),
+  priceCheckCandidate: (candidateId: string) =>
+    apiRequest<PriceCheckResponse>(`/api/v1/candidates/${candidateId}/price-check`, {
+      method: "POST",
+    }),
+  purgeCache: () =>
+    apiRequest<Record<string, number>>("/api/v1/worker/purge-cache", { method: "POST" }),
 };
 
 export function formatKst(isoUtc: string | null | undefined): string {

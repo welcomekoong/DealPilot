@@ -133,11 +133,20 @@ export function ReviewPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const productsQuery = useQuery({ queryKey: ["products"], queryFn: api.products });
   const postsQuery = useQuery({ queryKey: ["posts"], queryFn: () => api.posts() });
+  const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const isTossLive = Boolean(
+    settingsQuery.data?.safety.provider_mode === "live" &&
+      settingsQuery.data?.safety.toss_live_enabled,
+  );
 
   const issueLinkMutation = useMutation({
     mutationFn: (productId: string) => api.issueLink(productId),
     onSuccess: () => {
-      setMsg("Mock 쉐어링크가 발급되었습니다.");
+      setMsg(
+        isTossLive
+          ? "토스 공식 쉐어링크가 발급되었습니다."
+          : "Mock 쉐어링크가 발급되었습니다.",
+      );
       void queryClient.invalidateQueries({ queryKey: ["products"] });
     },
     onError: (e) => setMsg(e instanceof ApiError ? e.message : "링크 발급 실패"),
@@ -216,7 +225,7 @@ export function ReviewPage() {
                         onClick={() => issueLinkMutation.mutate(p.id)}
                         className="min-h-11 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
                       >
-                        Mock 쉐어링크 발급
+                        {isTossLive ? "토스 쉐어링크 발급 (LIVE)" : "Mock 쉐어링크 발급"}
                       </button>
                       <button
                         type="button"

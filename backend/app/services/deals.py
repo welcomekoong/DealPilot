@@ -12,12 +12,15 @@ from app.domain.models import (
     AuditEvent,
     Candidate,
     Job,
+    KeywordDiscoveryTask,
     Post,
     Product,
     ProductCache,
     Source,
+    TrendCandidate,
+    TrendObservation,
 )
-from app.providers.toss import ALLOWED_TOSS_HOSTS
+from app.providers.toss import ALLOWED_TOSS_HOSTS, TossAffiliateProvider, TossApiError
 from app.services.auth import ensure_utc
 from app.services.seed import ensure_default_data, is_globally_paused
 
@@ -303,6 +306,119 @@ def issue_mock_affiliate_link(
     session.commit()
     session.refresh(link)
     return link
+
+
+def issue_live_toss_affiliate_link(
+    session: Session,
+    *,
+    product_id: str,
+    provider: TossAffiliateProvider,
+    publisher_id: str,
+    subtag_key: str = "threads",
+    actor: str = "admin",
+) -> AffiliateLink:
+    """Issue an official Toss Sharelink via TossAffiliateProvider (cache-first)."""
+    product = session.get(Product, product_id)
+    if product is None:
+        raise DealRuleError("PRODUCT_NOT_FOUND", "검증된 상품을 찾을 수 없습니다.", 404)
+    if product.blocked:
+        raise DealRuleError("PRODUCT_BLOCKED", "차단된 상품에는 링크를 발급할 수 없습니다.", 409)
+
+    clean_pub = publisher_id.strip()
+    clean_sub = subtag_key.strip()
+    existing = session.exec(
+        select(AffiliateLink).where(
+            AffiliateLink.product_id == product.id,
+            AffiliateLink.publisher_id == clean_pub,
+            AffiliateLink.subtag_key == clean_sub,
+        )
+    ).first()
+    if existing is not None:
+        return existing
+
+    try:
+        issued = provider.issue_link(
+            taca_item_id=product.taca_item_id,
+            publisher_id=clean_pub,
+            subtag_key=clean_sub,
+            taca_id=product.taca_id,
+        )
+    except TossApiError as exc:
+        raise DealRuleError(exc.error_code, exc.message, 502) from exc
+
+    now = datetime.now(UTC)
+    link = AffiliateLink(
+        product_id=product.id,
+        publisher_id=issued.publisher_id,
+        subtag_key=issued.subtag_key,
+        short_url=issued.short_url,
+        origin_url=issued.origin_url,
+        verified_at=now,
+        origin_type="TOSS_OFFICIAL",
+        created_at=now,
+    )
+    session.add(link)
+    session.add(
+        AuditEvent(
+            actor=actor,
+            action="link.issue_toss_official",
+            entity_id=link.id,
+            result="OK",
+            at=now,
+            sanitized_detail=f"product_id={product.id} origin_type=TOSS_OFFICIAL",
+        )
+    )
+    session.commit()
+    session.refresh(link)
+    return link
+
+
+def purge_expired_caches(session: Session, *, now_utc: datetime | None = None) -> dict[str, int]:
+    """Delete >24h expired cache/trend rows while preserving audit, links, and post metadata."""
+    now = ensure_utc(now_utc or datetime.now(UTC))
+    purged_caches = 0
+    for cache in session.exec(select(ProductCache)).all():
+        if ensure_utc(cache.expires_at) <= now:
+            session.delete(cache)
+            purged_caches += 1
+
+    purged_tc = 0
+    for tc in session.exec(select(TrendCandidate)).all():
+        if ensure_utc(tc.expires_at) <= now:
+            session.delete(tc)
+            purged_tc += 1
+
+    purged_tasks = 0
+    for tk in session.exec(select(KeywordDiscoveryTask)).all():
+        if ensure_utc(tk.expires_at) <= now:
+            session.delete(tk)
+            purged_tasks += 1
+
+    purged_obs = 0
+    for obs in session.exec(select(TrendObservation)).all():
+        if ensure_utc(obs.expires_at) <= now:
+            session.delete(obs)
+            purged_obs += 1
+
+    session.add(
+        AuditEvent(
+            actor="worker",
+            action="cache.purge",
+            entity_id="ttl_24h",
+            result="OK",
+            at=now,
+            sanitized_detail=(
+                f"caches={purged_caches} obs={purged_obs} tc={purged_tc} tasks={purged_tasks}"
+            ),
+        )
+    )
+    session.commit()
+    return {
+        "product_caches": purged_caches,
+        "trend_observations": purged_obs,
+        "trend_candidates": purged_tc,
+        "discovery_tasks": purged_tasks,
+    }
 
 
 def register_manual_admin_link(

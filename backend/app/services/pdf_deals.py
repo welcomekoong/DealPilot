@@ -301,6 +301,7 @@ def sync_drive_pdfs_to_candidates(
                 last_file_name = file_name
                 deals = extract_deals_from_pdf_bytes(pdf_bytes)
                 parsed_total += len(deals)
+                item_created = 0
                 for deal in deals:
                     raw_key = f"{item_path}|{deal.title}".encode()
                     fallback_hash = hashlib.sha256(raw_key).hexdigest()[:20]
@@ -345,6 +346,33 @@ def sync_drive_pdfs_to_candidates(
                     )
                     session.add(cand)
                     created_here += 1
+                    item_created += 1
+
+                # Record per-PDF extraction audit log ("which date, which folder, how many deals")
+                log_detail = json.dumps(
+                    {
+                        "label": label,
+                        "path": item_path,
+                        "section": sec_name,
+                        "date_folder": date_folder,
+                        "file_name": file_name,
+                        "parsed": len(deals),
+                        "created": item_created,
+                        "account": active_email,
+                        "mock": use_mock,
+                    },
+                    ensure_ascii=False,
+                )
+                session.add(
+                    AuditEvent(
+                        actor=actor,
+                        action="drive.pdf_extract",
+                        entity_id=str(src["id"]),
+                        result="OK",
+                        at=now,
+                        sanitized_detail=log_detail[:510],
+                    )
+                )
 
             total_created += created_here
             results.append(
@@ -362,6 +390,26 @@ def sync_drive_pdfs_to_candidates(
                 }
             )
         except GoogleDriveError as exc:
+            err_detail = json.dumps(
+                {
+                    "label": label,
+                    "path": path_expr,
+                    "error": exc.message,
+                    "account": active_email,
+                    "mock": use_mock,
+                },
+                ensure_ascii=False,
+            )
+            session.add(
+                AuditEvent(
+                    actor=actor,
+                    action="drive.pdf_extract",
+                    entity_id=str(src["id"]),
+                    result=exc.code,
+                    at=now,
+                    sanitized_detail=err_detail[:510],
+                )
+            )
             results.append(
                 {
                     "id": src["id"],
@@ -393,3 +441,38 @@ def sync_drive_pdfs_to_candidates(
         "total_created": total_created,
         "results": results,
     }
+
+
+def list_pdf_extract_logs(session: Session, *, limit: int = 50) -> list[dict[str, Any]]:
+    rows = session.exec(
+        select(AuditEvent)
+        .where(AuditEvent.action == "drive.pdf_extract")
+        .order_by(AuditEvent.at.desc())  # type: ignore[union-attr]
+        .limit(limit)
+    ).all()
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        try:
+            meta = json.loads(r.sanitized_detail)
+        except json.JSONDecodeError:
+            meta = {}
+        items.append(
+            {
+                "id": r.id,
+                "synced_at": r.at.replace(tzinfo=UTC).isoformat()
+                if r.at.tzinfo is None
+                else r.at.isoformat(),
+                "status": r.result,
+                "label": str(meta.get("label") or ""),
+                "path": str(meta.get("path") or ""),
+                "section": meta.get("section"),
+                "date_folder": meta.get("date_folder"),
+                "file_name": meta.get("file_name"),
+                "parsed_count": int(meta.get("parsed", 0)),
+                "created_count": int(meta.get("created", 0)),
+                "account": str(meta.get("account") or ""),
+                "mock": bool(meta.get("mock", False)),
+                "error": meta.get("error"),
+            }
+        )
+    return items

@@ -1,7 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Badge } from "../../components/ui/Badge";
-import { api, ApiError, formatKst, type CandidateItem } from "../../lib/api";
+import {
+  api,
+  ApiError,
+  formatKst,
+  type CandidateItem,
+  type CuratedCandidateItem,
+  type PriceCheckResponse,
+} from "../../lib/api";
 
 function computeUnitPriceLabel(title: string, priceKrw: number | null): string | null {
   if (!priceKrw || priceKrw <= 0) return null;
@@ -91,11 +98,16 @@ function VerifyInlineForm({ candidate }: { candidate: CandidateItem }) {
   );
 }
 
+type CandidateViewTab = "all" | "top10" | "daily5" | "trends" | "hot_sections";
+
 export function ProductsPage() {
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<CandidateViewTab>("all");
   const [showManual, setShowManual] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [sectionFilter, setSectionFilter] = useState("ALL");
+  const [priceChecks, setPriceChecks] = useState<Record<string, PriceCheckResponse>>({});
   const [title, setTitle] = useState("");
   const [price, setPrice] = useState("");
   const [origPrice, setOrigPrice] = useState("");
@@ -108,9 +120,24 @@ export function ProductsPage() {
     queryKey: ["candidates"],
     queryFn: () => api.candidates(),
   });
+  const recQuery = useQuery({
+    queryKey: ["candidate-recommendations"],
+    queryFn: api.candidateRecommendations,
+  });
   const driveQuery = useQuery({ queryKey: ["drive-config"], queryFn: api.driveConfig });
+  const logsQuery = useQuery({
+    queryKey: ["drive-logs"],
+    queryFn: () => api.driveLogs(50),
+  });
 
-  const allCandidates = candidatesQuery.data?.items ?? [];
+  const priceCheckMutation = useMutation({
+    mutationFn: (candidateId: string) => api.priceCheckCandidate(candidateId),
+    onSuccess: (res, candidateId) => {
+      setPriceChecks((prev) => ({ ...prev, [candidateId]: res }));
+    },
+  });
+
+  const allCandidates: CuratedCandidateItem[] = candidatesQuery.data?.items ?? [];
   const sectionNames = Array.from(
     new Set(
       allCandidates
@@ -121,10 +148,20 @@ export function ProductsPage() {
         .filter((s): s is string => Boolean(s)),
     ),
   ).sort();
+  const tabSource: CuratedCandidateItem[] =
+    activeTab === "top10"
+      ? (recQuery.data?.top10 ?? [])
+      : activeTab === "daily5"
+        ? (recQuery.data?.daily5 ?? [])
+        : activeTab === "trends"
+          ? (recQuery.data?.trend_matched ?? [])
+          : activeTab === "hot_sections"
+            ? (recQuery.data?.hot_sections ?? [])
+            : allCandidates;
   const candidates =
     sectionFilter === "ALL"
-      ? allCandidates
-      : allCandidates.filter((c) => c.source_ref.startsWith(`section:${sectionFilter}|`));
+      ? tabSource
+      : tabSource.filter((c) => c.source_ref.startsWith(`section:${sectionFilter}|`));
   const pendingCandidates = candidates.filter((c) => c.status !== "VERIFIED");
   const allPendingSelected =
     pendingCandidates.length > 0 && pendingCandidates.every((c) => selectedIds.includes(c.id));
@@ -165,6 +202,8 @@ export function ProductsPage() {
     onSuccess: (res) => {
       setMsg(`Drive PDF 동기화 완료: 신규 후보 ${res.total_created}건`);
       void queryClient.invalidateQueries({ queryKey: ["candidates"] });
+      void queryClient.invalidateQueries({ queryKey: ["candidate-recommendations"] });
+      void queryClient.invalidateQueries({ queryKey: ["drive-logs"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (e) => setMsg(e instanceof ApiError ? e.message : "PDF 동기화 실패"),
@@ -231,6 +270,15 @@ export function ProductsPage() {
           </button>
           <button
             type="button"
+            onClick={() => setShowLogs((v) => !v)}
+            className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            {showLogs
+              ? "추출 로그 닫기"
+              : `PDF 추출 로그 (${logsQuery.data?.items.length ?? 0})`}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowManual((v) => !v)}
             className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
           >
@@ -238,6 +286,51 @@ export function ProductsPage() {
           </button>
         </div>
       </div>
+
+      {showLogs && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">
+              PDF 상품 추출 로그 (날짜 · 폴더 · 추출/신규 건수)
+            </h2>
+            <button
+              type="button"
+              onClick={() => void logsQuery.refetch()}
+              className="text-xs font-medium text-slate-600 underline"
+            >
+              새로고침
+            </button>
+          </div>
+          {!(logsQuery.data?.items.length ?? 0) ? (
+            <p className="text-xs text-slate-500">아직 기록된 PDF 추출 로그가 없습니다.</p>
+          ) : (
+            <div className="max-h-72 space-y-1.5 overflow-y-auto">
+              {(logsQuery.data?.items ?? []).map((log) => (
+                <div
+                  key={log.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {formatKst(log.synced_at)} · {log.path}
+                      {log.date_folder && log.file_name
+                        ? ` (${log.date_folder}/${log.file_name})`
+                        : ""}
+                    </p>
+                    <p className="text-slate-600">
+                      {log.status === "OK"
+                        ? `추출 ${log.parsed_count}건 / 신규 등록 ${log.created_count}건`
+                        : `오류: ${log.error || log.status}`}
+                      {log.mock ? " · MOCK" : ""}
+                    </p>
+                  </div>
+                  <Badge variant={log.status === "OK" ? "ok" : "warn"}>{log.status}</Badge>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {msg && (
         <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800">
@@ -301,6 +394,63 @@ export function ProductsPage() {
             </button>
           </form>
         </section>
+      )}
+
+      <section className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: "all", label: `전체 (${allCandidates.length})` },
+            { id: "top10", label: `1. 추천 Top 10 (${recQuery.data?.top10.length ?? 0})` },
+            { id: "daily5", label: `2. 오늘의 5개 (${recQuery.data?.daily5.length ?? 0})` },
+            {
+              id: "trends",
+              label: `3. 토스 검색어 관련 (${recQuery.data?.trend_matched.length ?? 0})`,
+            },
+            {
+              id: "hot_sections",
+              label: `4. 인기 섹션 예상 (${recQuery.data?.hot_sections.length ?? 0})`,
+            },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setActiveTab(tab.id);
+              setSelectedIds([]);
+            }}
+            className={`min-h-10 rounded-lg px-3 text-xs font-semibold transition ${
+              activeTab === tab.id
+                ? "bg-slate-900 text-white"
+                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </section>
+
+      {activeTab === "trends" && (recQuery.data?.latest_trend_keywords.length ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-slate-700">최신 토스 검색어:</span>
+          {recQuery.data!.latest_trend_keywords.map((t) => (
+            <Badge key={t.keyword} variant="mock">
+              {t.rank ? `#${t.rank} ` : ""}
+              {t.keyword}
+            </Badge>
+          ))}
+        </div>
+      )}
+
+      {activeTab === "hot_sections" && (recQuery.data?.hot_section_summary.length ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-slate-700">예상 인기 섹션:</span>
+          {recQuery.data!.hot_section_summary.map((s) => (
+            <Badge key={s.section} variant="ok">
+              {s.section} ({s.count})
+            </Badge>
+          ))}
+        </div>
       )}
 
       <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
@@ -405,8 +555,20 @@ export function ProductsPage() {
                       {unitLabel && (
                         <p className="text-xs font-medium text-emerald-800">{unitLabel}</p>
                       )}
+                      {(cand.suggested_slot_kst || (cand.reasons && cand.reasons.length > 0)) && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {cand.suggested_slot_kst && (
+                            <Badge variant="ok">추천 {cand.suggested_slot_kst}</Badge>
+                          )}
+                          {(cand.reasons ?? []).map((r) => (
+                            <Badge key={r} variant="neutral">
+                              {r}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
                       <p className="text-xs text-slate-500">
-                        점수 {cand.score}점 · {formatKst(cand.seen_at)}
+                        점수 {cand.curated_score ?? cand.score}점 · {formatKst(cand.seen_at)}
                       </p>
                       <p className="truncate text-[11px] text-slate-400" title={cand.source_ref}>
                         {cand.source_ref}
@@ -414,13 +576,21 @@ export function ProductsPage() {
                     </div>
 
                     <div className="flex flex-wrap gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={priceCheckMutation.isPending}
+                        onClick={() => priceCheckMutation.mutate(cand.id)}
+                        className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        시세 비교(API)
+                      </button>
                       <a
                         href={`https://search.shopping.naver.com/search/all?query=${q}`}
                         target="_blank"
                         rel="noreferrer"
                         className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        네이버 시세 비교 ↗
+                        네이버 ↗
                       </a>
                       <a
                         href={`https://www.coupang.com/np/search?q=${q}`}
@@ -428,7 +598,7 @@ export function ProductsPage() {
                         rel="noreferrer"
                         className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        쿠팡 검색 ↗
+                        쿠팡 ↗
                       </a>
                       {cand.normalized_url && (
                         <a
@@ -437,10 +607,26 @@ export function ProductsPage() {
                           rel="noreferrer"
                           className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                         >
-                          원본 URL ↗
+                          원본 ↗
                         </a>
                       )}
                     </div>
+                    {priceChecks[cand.id] && (
+                      <div className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
+                        {priceChecks[cand.id].status === "OK" ? (
+                          <p className="font-semibold text-emerald-900">
+                            네이버 시세({priceChecks[cand.id].basis}):{" "}
+                            {priceChecks[cand.id].market_median_unit_krw?.toLocaleString() ?? "-"}원
+                            {priceChecks[cand.id].diff_pct !== null &&
+                            priceChecks[cand.id].diff_pct !== undefined
+                              ? ` (토스 ${priceChecks[cand.id].diff_pct! > 0 ? "+" : ""}${priceChecks[cand.id].diff_pct}%)`
+                              : ""}
+                          </p>
+                        ) : (
+                          <p className="text-amber-800">{priceChecks[cand.id].detail}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <VerifyInlineForm candidate={cand} />
