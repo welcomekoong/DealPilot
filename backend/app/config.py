@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     # Loopback-only defaults
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
+    allowed_origins: str = ""  # Comma-separated explicit external HTTPS origins (e.g. tunnel URL)
 
     # Local SQLite database (must remain outside Google Drive sync folder)
     database_url: str = "sqlite:///./data/dealpilot_dev.db"
@@ -104,6 +105,9 @@ class Settings(BaseSettings):
         if resolved.startswith("sqlite:///") and ":memory:" not in resolved:
             return Path(resolved[len("sqlite:///") :])
         return None
+
+    def allowed_origins_set(self) -> set[str]:
+        return {o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()}
 
     def resolved_drive_accounts_file(self) -> Path:
         raw = self.google_drive_accounts_file.strip() or "./data/gdrive_accounts.json"

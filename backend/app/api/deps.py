@@ -8,10 +8,12 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request, status
 from sqlmodel import Session
 
+from app.config import Settings, get_settings
 from app.db import get_session
 from app.domain.models import IdempotencyRecord
 from app.services.auth import (
     CSRF_COOKIE_NAME,
+    GUEST_LOGIN,
     SESSION_COOKIE_NAME,
     AuthContext,
     resolve_session,
@@ -43,6 +45,7 @@ def require_admin(
 def require_csrf(
     request: Request,
     auth_ctx: AuthContext = Depends(require_admin),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> AuthContext:
     header_token = request.headers.get("X-CSRF-Token", "")
     cookie_token = request.cookies.get(CSRF_COOKIE_NAME, "")
@@ -57,11 +60,24 @@ def require_csrf(
             detail={"code": "CSRF_INVALID", "message": "CSRF 검증에 실패했습니다."},
         )
 
-    origin = request.headers.get("Origin")
-    if origin and origin not in ALLOWED_DEV_ORIGINS:
+    origin = (request.headers.get("Origin") or "").rstrip("/")
+    if origin:
+        host = (request.headers.get("Host") or "").strip()
+        forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").lower()
+        allowed = ALLOWED_DEV_ORIGINS | settings.allowed_origins_set()
+        same_https_origin = forwarded_proto == "https" and host and origin == f"https://{host}"
+        if origin not in allowed and not same_https_origin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "ORIGIN_FORBIDDEN", "message": "허용되지 않은 Origin 요청입니다."},
+            )
+    if auth_ctx.user.login == GUEST_LOGIN and request.url.path != "/api/v1/auth/logout":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "ORIGIN_FORBIDDEN", "message": "허용되지 않은 Origin 요청입니다."},
+            detail={
+                "code": "GUEST_READ_ONLY",
+                "message": "게스트 모드에서는 조회만 가능합니다. 관리자 계정으로 로그인하세요.",
+            },
         )
     return auth_ctx
 

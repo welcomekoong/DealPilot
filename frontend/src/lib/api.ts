@@ -66,6 +66,7 @@ async function apiRequest<T>(
 export interface AuthMeResponse {
   id: string;
   login: string;
+  role?: "admin" | "guest";
   csrf_token: string;
 }
 
@@ -296,6 +297,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ login, password }),
     }),
+  guestLogin: () => apiRequest<AuthMeResponse>("/api/v1/auth/guest", { method: "POST" }),
   logout: () => apiRequest<{ status: string }>("/api/v1/auth/logout", { method: "POST" }),
   dashboard: () => apiRequest<DashboardResponse>("/api/v1/dashboard"),
   trends: () => apiRequest<TrendsResponse>("/api/v1/trends"),

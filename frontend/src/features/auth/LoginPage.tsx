@@ -20,6 +20,17 @@ export function LoginPage() {
     },
   });
 
+  const guestMutation = useMutation({
+    mutationFn: () => api.guestLogin(),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: ["auth-me"] });
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiError ? err.message : "게스트 로그인에 실패했습니다.");
+    },
+  });
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!login.trim() || !password) return;
@@ -80,10 +91,19 @@ export function LoginPage() {
 
           <button
             type="submit"
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || guestMutation.isPending}
             className="min-h-11 w-full rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {mutation.isPending ? "로그인 중..." : "로그인"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => guestMutation.mutate()}
+            disabled={mutation.isPending || guestMutation.isPending}
+            className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            {guestMutation.isPending ? "게스트 입장 중..." : "게스트로 로그인 (둘러보기)"}
           </button>
         </form>
       </div>

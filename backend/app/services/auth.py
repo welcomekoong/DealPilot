@@ -15,6 +15,7 @@ from app.domain.models import AdminSession, AdminUser, AuditEvent
 
 SESSION_COOKIE_NAME = "dealpilot_session"
 CSRF_COOKIE_NAME = "dealpilot_csrf"
+GUEST_LOGIN = "guest"
 SESSION_TTL = timedelta(hours=12)
 
 _hasher = PasswordHasher()
@@ -105,6 +106,13 @@ def create_admin_user(session: Session, *, login: str, password: str) -> AdminUs
     session.commit()
     session.refresh(user)
     return user
+
+
+def get_or_create_guest_user(session: Session) -> AdminUser:
+    existing = session.exec(select(AdminUser).where(AdminUser.login == GUEST_LOGIN)).first()
+    if existing is not None:
+        return existing
+    return create_admin_user(session, login=GUEST_LOGIN, password=secrets.token_urlsafe(32))
 
 
 def issue_session(session: Session, user: AdminUser) -> tuple[str, str, AdminSession]:

@@ -83,3 +83,46 @@ def test_healthz_and_readyz_with_sqlite_wal(tmp_path: Path) -> None:
 
     asyncio.run(_run_requests())
     engine.dispose()
+
+
+def test_require_csrf_allows_https_same_origin_and_blocks_cross_origin() -> None:
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.api.deps import require_csrf
+    from app.services.auth import CSRF_COOKIE_NAME
+
+    cfg = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        allowed_origins="https://custom.example",
+    )
+    auth_ctx = SimpleNamespace(
+        user=SimpleNamespace(login="admin"),
+        session=SimpleNamespace(csrf_token="tok"),
+    )
+
+    def _req(headers: dict[str, str], path: str = "/") -> Request:
+        raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+        raw.append((b"cookie", f"{CSRF_COOKIE_NAME}=tok".encode()))
+        return Request({"type": "http", "method": "POST", "path": path, "headers": raw})
+
+    base = {"X-CSRF-Token": "tok", "Host": "abc.trycloudflare.com", "X-Forwarded-Proto": "https"}
+    ok_same = _req({**base, "Origin": "https://abc.trycloudflare.com"})
+    ok_cfg = _req({**base, "Origin": "https://custom.example"})
+    assert require_csrf(ok_same, auth_ctx, cfg) is auth_ctx
+    assert require_csrf(ok_cfg, auth_ctx, cfg) is auth_ctx
+    with pytest.raises(HTTPException) as exc:
+        require_csrf(_req({**base, "Origin": "https://evil.example"}), auth_ctx, cfg)
+    assert exc.value.status_code == 403
+
+    guest_ctx = SimpleNamespace(
+        user=SimpleNamespace(login="guest"),
+        session=SimpleNamespace(csrf_token="tok"),
+    )
+    with pytest.raises(HTTPException) as guest_exc:
+        require_csrf(_req(base, path="/api/v1/settings/pause"), guest_ctx, cfg)
+    assert guest_exc.value.status_code == 403
+    assert require_csrf(_req(base, path="/api/v1/auth/logout"), guest_ctx, cfg) is guest_ctx

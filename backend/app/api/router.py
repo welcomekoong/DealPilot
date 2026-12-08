@@ -57,9 +57,11 @@ from app.providers.toss import MockAffiliateProvider, TossAffiliateProvider
 from app.providers.trends import ManualTrendProvider
 from app.services.auth import (
     CSRF_COOKIE_NAME,
+    GUEST_LOGIN,
     SESSION_COOKIE_NAME,
     AuthContext,
     ensure_utc,
+    get_or_create_guest_user,
     issue_session,
     login_rate_limiter,
     revoke_session,
@@ -180,6 +182,33 @@ def system_status(
 # ---------------------------------------------------------------------------
 
 
+def _set_auth_cookies(
+    response: Response,
+    request: Request,
+    settings: Settings,
+    raw_token: str,
+    csrf_token: str,
+) -> None:
+    is_https = (request.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+    secure_cookie = settings.app_env == "production" or is_https
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        samesite="lax",
+        secure=secure_cookie,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        samesite="lax",
+        secure=secure_cookie,
+        path="/",
+    )
+
+
 @router.post("/auth/login", tags=["auth"])
 def auth_login(
     body: LoginRequest,
@@ -212,24 +241,22 @@ def auth_login(
 
     login_rate_limiter.reset(rate_key)
     raw_token, csrf_token, _row = issue_session(session, user)
-    secure_cookie = settings.app_env == "production"
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=raw_token,
-        httponly=True,
-        samesite="lax",
-        secure=secure_cookie,
-        path="/",
-    )
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        samesite="lax",
-        secure=secure_cookie,
-        path="/",
-    )
-    return {"id": user.id, "login": user.login, "csrf_token": csrf_token}
+    _set_auth_cookies(response, request, settings, raw_token, csrf_token)
+    role = "guest" if user.login == GUEST_LOGIN else "admin"
+    return {"id": user.id, "login": user.login, "role": role, "csrf_token": csrf_token}
+
+
+@router.post("/auth/guest", tags=["auth"])
+def auth_guest_login(
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_settings),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+) -> dict[str, object]:
+    user = get_or_create_guest_user(session)
+    raw_token, csrf_token, _row = issue_session(session, user)
+    _set_auth_cookies(response, request, settings, raw_token, csrf_token)
+    return {"id": user.id, "login": user.login, "role": "guest", "csrf_token": csrf_token}
 
 
 @router.post("/auth/logout", tags=["auth"])
@@ -248,9 +275,11 @@ def auth_logout(
 def auth_me(
     auth_ctx: AuthContext = Depends(require_admin),  # noqa: B008
 ) -> dict[str, str]:
+    role = "guest" if auth_ctx.user.login == GUEST_LOGIN else "admin"
     return {
         "id": auth_ctx.user.id,
         "login": auth_ctx.user.login,
+        "role": role,
         "csrf_token": auth_ctx.session.csrf_token,
     }
 

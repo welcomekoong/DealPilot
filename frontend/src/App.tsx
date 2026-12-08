@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckSquare,
   Clock,
@@ -29,10 +29,18 @@ const NAV_ITEMS = [
 ];
 
 export function App() {
+  const queryClient = useQueryClient();
   const authQuery = useQuery({
     queryKey: ["auth-me"],
     queryFn: api.me,
     retry: false,
+  });
+  const logoutMutation = useMutation({
+    mutationFn: api.logout,
+    onSuccess: () => {
+      queryClient.clear();
+      void queryClient.invalidateQueries({ queryKey: ["auth-me"] });
+    },
   });
 
   if (authQuery.isLoading) {
@@ -47,15 +55,30 @@ export function App() {
     return <LoginPage />;
   }
 
+  const isGuest = authQuery.data.role === "guest" || authQuery.data.login === "guest";
+
   return (
     <div className="min-h-screen bg-slate-50 pb-20 md:flex md:pb-0">
       <aside className="hidden w-56 shrink-0 border-r border-slate-200 bg-white p-4 md:block">
         <div className="mb-6">
           <p className="text-base font-bold text-slate-900">DealPilot</p>
-          <p className="text-xs text-slate-500">{authQuery.data.login}</p>
-          <div className="mt-1.5">
+          <p className="text-xs text-slate-500">
+            {isGuest ? "게스트 (읽기 전용)" : authQuery.data.login}
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-1">
             <Badge variant="mock">시뮬레이션 모드</Badge>
+            {isGuest && <Badge variant="warn">읽기 전용</Badge>}
           </div>
+          {isGuest && (
+            <button
+              type="button"
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+              className="mt-2 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              관리자 로그인으로 전환
+            </button>
+          )}
         </div>
         <nav className="space-y-1" aria-label="주 메뉴">
           {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
@@ -81,7 +104,23 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:hidden">
           <span className="text-base font-bold text-slate-900">DealPilot</span>
-          <Badge variant="mock">시뮬레이션 (MOCK)</Badge>
+          <div className="flex items-center gap-2">
+            {isGuest ? (
+              <>
+                <Badge variant="warn">게스트</Badge>
+                <button
+                  type="button"
+                  onClick={() => logoutMutation.mutate()}
+                  disabled={logoutMutation.isPending}
+                  className="rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700"
+                >
+                  관리자 로그인
+                </button>
+              </>
+            ) : (
+              <Badge variant="mock">시뮬레이션 (MOCK)</Badge>
+            )}
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-5xl flex-1 p-4 md:p-6">
